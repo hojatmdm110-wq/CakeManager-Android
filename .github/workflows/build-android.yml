@@ -37,10 +37,44 @@ jobs:
         run: |
           PROJECT_FILE=$(find extracted -name pubspec.yaml -print -quit)
           if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: pubspec.yaml not found in ZIP"
+            echo "ERROR: pubspec.yaml not found"
             exit 1
           fi
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> $GITHUB_ENV
+
+      - name: Fix Android Gradle compatibility
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          root = Path(os.environ["PROJECT_DIR"]) / "android"
+          found = False
+
+          for p in root.rglob("*"):
+              if p.is_file() and p.suffix in (".gradle", ".kts"):
+                  s = p.read_text(encoding="utf-8")
+                  if "8.3.0" in s:
+                      s = s.replace("8.3.0", "8.5.2")
+                      p.write_text(s, encoding="utf-8")
+                      found = True
+                      print("Updated:", p)
+
+          wrapper = root / "gradle/wrapper/gradle-wrapper.properties"
+          if wrapper.exists():
+              s = wrapper.read_text(encoding="utf-8")
+              s = re.sub(
+                  r"gradle-\d+\.\d+(?:\.\d+)?-(all|bin)\.zip",
+                  r"gradle-8.7-\1.zip",
+                  s
+              )
+              wrapper.write_text(s, encoding="utf-8")
+              print("Gradle wrapper set to 8.7")
+
+          if not found:
+              print("WARNING: Version 8.3.0 not found in Gradle scripts")
+          PY
 
       - name: Get dependencies
         run: |
