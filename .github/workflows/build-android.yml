@@ -29,10 +29,8 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Check environment
-        run: |
-          flutter --version
-          java -version
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Extract source
         run: |
@@ -42,66 +40,55 @@ jobs:
       - name: Find project
         run: |
           PROJECT_FILE=$(find extracted -name pubspec.yaml -print -quit)
-
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: pubspec.yaml not found"
             exit 1
           fi
-
-          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> $GITHUB_ENV
+          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: |
           cd "$PROJECT_DIR"
+          flutter --version
+          java -version
           flutter pub get
 
-      - name: Build Android APKs
-        id: apkbuild
+      - name: Build APK directly with Gradle
         run: |
+          set -e
           cd "$PROJECT_DIR"
 
-          set +e
-          flutter build apk --release --split-per-abi
-          BUILD_EXIT=$?
+          mkdir -p android
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' \
+            "$ANDROID_SDK_ROOT" \
+            "$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")" \
+            > android/local.properties
+
+          cd android
+          chmod +x gradlew
+          ./gradlew --stop || true
+
+          ./gradlew :app:assembleRelease \
+            --no-daemon \
+            --stacktrace \
+            --console=plain
+
+      - name: Locate and prepare APK files
+        run: |
           set -e
+          mkdir -p apk-output
 
-          echo "Flutter build exit code: $BUILD_EXIT"
+          echo "Searching APK files..."
+          find "$PROJECT_DIR" -type f -name "*.apk" -print
 
-          echo "Searching for generated APK files..."
+          find "$PROJECT_DIR" -type f -name "*.apk" \
+            -exec cp {} apk-output/ \;
 
-          find "$PROJECT_DIR/build" -type f -iname "*.apk" -print
+          echo "APK output:"
+          ls -lah apk-output
 
-          mkdir -p "$GITHUB_WORKSPACE/apk-output"
-
-          find "$PROJECT_DIR/build" -type f -iname "*.apk" \
-            -exec cp {} "$GITHUB_WORKSPACE/apk-output/" \;
-
-          APK32=$(find "$GITHUB_WORKSPACE/apk-output" \
-            -type f -iname '*armeabi-v7a*.apk' -print -quit)
-
-          APK64=$(find "$GITHUB_WORKSPACE/apk-output" \
-            -type f -iname '*arm64-v8a*.apk' -print -quit)
-
-          if [ -n "$APK32" ]; then
-            cp "$APK32" "$GITHUB_WORKSPACE/apk-output/CakeManager-32bit.apk"
-            echo "32-bit APK found"
-          fi
-
-          if [ -n "$APK64" ]; then
-            cp "$APK64" "$GITHUB_WORKSPACE/apk-output/CakeManager-64bit.apk"
-            echo "64-bit APK found"
-          fi
-
-          echo "Final APK output:"
-          ls -lah "$GITHUB_WORKSPACE/apk-output"
-
-          if [ -z "$APK32" ] || [ -z "$APK64" ]; then
-            echo "WARNING: One or both architecture-specific APKs are missing."
-          fi
-
-          if ! find "$GITHUB_WORKSPACE/apk-output" \
-            -maxdepth 1 -type f -iname "*.apk" | grep -q .; then
-            echo "ERROR: No APK files were generated"
+          if ! find apk-output -maxdepth 1 -name "*.apk" | grep -q .; then
+            echo "ERROR: No APK was generated"
             exit 1
           fi
 
