@@ -29,8 +29,40 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK and accept licenses
+        shell: bash
+        run: |
+          set -e
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          echo "Android SDK: $SDK_ROOT"
+
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+
+          echo "Using sdkmanager: $SDKMANAGER"
+
+          echo "Accepting Android SDK licenses..."
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses
+          set -o pipefail
+
+          echo "Verifying licenses..."
+          "$SDKMANAGER" --licenses </dev/null
+
+          echo "Installing Android SDK packages..."
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Extract source
         run: |
@@ -38,12 +70,16 @@ jobs:
           unzip -q CakeManager-v75dev-3.25.15-source.zip -d extracted
 
       - name: Find project
+        shell: bash
         run: |
           PROJECT_FILE=$(find extracted -name pubspec.yaml -print -quit)
+
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: pubspec.yaml not found"
             exit 1
           fi
+
+          echo "Project file: $PROJECT_FILE"
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
       - name: Install dependencies
@@ -54,18 +90,30 @@ jobs:
           flutter pub get
 
       - name: Build APK directly with Gradle
+        shell: bash
         run: |
           set -e
+
           cd "$PROJECT_DIR"
 
+          FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+
+          echo "Flutter root: $FLUTTER_ROOT"
+          echo "Android SDK: $ANDROID_SDK_ROOT"
+
           mkdir -p android
+
           printf 'sdk.dir=%s\nflutter.sdk=%s\n' \
             "$ANDROID_SDK_ROOT" \
-            "$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")" \
+            "$FLUTTER_ROOT" \
             > android/local.properties
 
+          cat android/local.properties
+
           cd android
+
           chmod +x gradlew
+
           ./gradlew --stop || true
 
           ./gradlew :app:assembleRelease \
@@ -74,11 +122,14 @@ jobs:
             --console=plain
 
       - name: Locate and prepare APK files
+        shell: bash
         run: |
           set -e
+
           mkdir -p apk-output
 
-          echo "Searching APK files..."
+          echo "Searching for generated APK files..."
+
           find "$PROJECT_DIR" -type f -name "*.apk" -print
 
           find "$PROJECT_DIR" -type f -name "*.apk" \
