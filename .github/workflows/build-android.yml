@@ -29,7 +29,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Prepare Android SDK and accept licenses
+      - name: Setup Android SDK
         shell: bash
         run: |
           set -e
@@ -45,17 +45,14 @@ jobs:
             exit 1
           fi
 
-          echo "Using sdkmanager: $SDKMANAGER"
+          echo "Using: $SDKMANAGER"
 
-          echo "Accepting Android SDK licenses..."
           set +o pipefail
           yes | "$SDKMANAGER" --licenses
           set -o pipefail
 
-          echo "Verifying licenses..."
           "$SDKMANAGER" --licenses </dev/null
 
-          echo "Installing Android SDK packages..."
           "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-35" \
@@ -65,13 +62,21 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Extract source
-        run: |
-          mkdir -p extracted
-          unzip -q CakeManager-v75dev-3.25.15-source.zip -d extracted
-
-      - name: Find project
         shell: bash
         run: |
+          set -e
+
+          mkdir -p extracted
+
+          unzip -q CakeManager-v75dev-3.25.15-source.zip -d extracted
+
+          echo "Source extracted successfully."
+
+      - name: Find Flutter project
+        shell: bash
+        run: |
+          set -e
+
           PROJECT_FILE=$(find extracted -name pubspec.yaml -print -quit)
 
           if [ -z "$PROJECT_FILE" ]; then
@@ -79,17 +84,26 @@ jobs:
             exit 1
           fi
 
-          echo "Project file: $PROJECT_FILE"
-          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
 
-      - name: Install dependencies
+          echo "Project directory: $PROJECT_DIR"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Install Flutter dependencies
+        shell: bash
         run: |
+          set -e
+
           cd "$PROJECT_DIR"
+
           flutter --version
+          flutter doctor -v
           java -version
+
           flutter pub get
 
-      - name: Build APK directly with Gradle
+      - name: Configure Android build
         shell: bash
         run: |
           set -e
@@ -99,18 +113,23 @@ jobs:
           FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
 
           echo "Flutter root: $FLUTTER_ROOT"
-          echo "Android SDK: $ANDROID_SDK_ROOT"
 
           mkdir -p android
 
-          printf 'sdk.dir=%s\nflutter.sdk=%s\n' \
+          printf 'sdk.dir=%s\nflutter.sdk=%s\nflutter.versionCode=90\nflutter.versionName=3.25.15\n' \
             "$ANDROID_SDK_ROOT" \
             "$FLUTTER_ROOT" \
             > android/local.properties
 
+          echo "local.properties:"
           cat android/local.properties
 
-          cd android
+      - name: Build APK with Gradle
+        shell: bash
+        run: |
+          set -e
+
+          cd "$PROJECT_DIR/android"
 
           chmod +x gradlew
 
@@ -128,26 +147,58 @@ jobs:
 
           mkdir -p apk-output
 
-          echo "Searching for generated APK files..."
+          echo "PROJECT_DIR=$PROJECT_DIR"
 
-          find "$PROJECT_DIR" -type f -name "*.apk" -print
+          echo "Searching project directory..."
+          find "$PROJECT_DIR" -type f -name "*.apk" -print || true
 
-          find "$PROJECT_DIR" -type f -name "*.apk" \
-            -exec cp {} apk-output/ \;
+          echo "Searching custom Gradle directory..."
+          if [ -d "/tmp/my-project/v59-build" ]; then
+            find "/tmp/my-project/v59-build" -type f -name "*.apk" -print
+          fi
 
-          echo "APK output:"
+          echo "Collecting APK files..."
+
+          find "$PROJECT_DIR" "/tmp/my-project/v59-build" \
+            -type f -name "*.apk" \
+            -exec cp -f {} apk-output/ \; 2>/dev/null || true
+
+          echo "Collected APK files:"
           ls -lah apk-output
 
-          if ! find apk-output -maxdepth 1 -name "*.apk" | grep -q .; then
-            echo "ERROR: No APK was generated"
+          APK_COUNT=$(find apk-output -maxdepth 1 -type f -name "*.apk" | wc -l)
+
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: No APK generated or found."
+
+            echo "Searching Gradle output directories..."
+            find "$PROJECT_DIR" -type d -name outputs -print
+
+            echo "Searching temporary directory..."
+            find /tmp -type f -name "*.apk" -print 2>/dev/null || true
+
             exit 1
           fi
 
+          echo "SUCCESS: Found $APK_COUNT APK file(s)."
+
+      - name: Show APK information
+        shell: bash
+        run: |
+          echo "Final APK list:"
+          ls -lh apk-output/
+
+          for APK in apk-output/*.apk; do
+            echo "--------------------------------"
+            echo "File: $APK"
+            file "$APK"
+            sha256sum "$APK"
+          done
+
       - name: Upload APK artifacts
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: CakeManager-Android-APK
           path: apk-output/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
