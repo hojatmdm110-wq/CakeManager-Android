@@ -16,19 +16,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter
+      - name: Setup Flutter 3.24.5
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.24.5'
           channel: stable
           cache: true
 
-      - name: Extract source ZIP
+      - name: Check Flutter
+        run: |
+          flutter --version
+          java -version
+
+      - name: Extract CakeManager source
         run: |
           mkdir -p extracted
           unzip -q CakeManager-v75dev-3.25.15-source.zip -d extracted
@@ -42,74 +48,52 @@ jobs:
             exit 1
           fi
 
-          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> $GITHUB_ENV
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
 
-      - name: Fix Android Gradle compatibility
+          echo "Flutter project found at:"
+          echo "$PROJECT_DIR"
+
+      - name: Check original Android configuration
         run: |
-          python3 - <<'PY'
-          import os
-          import re
-          from pathlib import Path
+          cd "$PROJECT_DIR"
+          echo "Checking Android Gradle configuration"
+          cat android/gradle/wrapper/gradle-wrapper.properties
+          echo "Checking Flutter dependencies"
+          grep -n "environment:" -A 4 pubspec.yaml || true
 
-          root = Path(os.environ["PROJECT_DIR"]) / "android"
-          found = False
-
-          for p in root.rglob("*"):
-              if p.is_file() and p.suffix in (".gradle", ".kts"):
-                  s = p.read_text(encoding="utf-8")
-                  if "8.3.0" in s:
-                      s = s.replace("8.3.0", "8.5.2")
-                      p.write_text(s, encoding="utf-8")
-                      found = True
-                      print("Updated:", p)
-
-          wrapper = root / "gradle/wrapper/gradle-wrapper.properties"
-
-          if wrapper.exists():
-              s = wrapper.read_text(encoding="utf-8")
-              s = re.sub(
-                  r"gradle-\d+\.\d+(?:\.\d+)?-(all|bin)\.zip",
-                  r"gradle-9.3.1-\1.zip",
-                  s
-              )
-              wrapper.write_text(s, encoding="utf-8")
-              print("Gradle wrapper set to 9.3.1")
-
-          if not found:
-              print("WARNING: Version 8.3.0 not found")
-
-          PY
-
-      - name: Get dependencies
+      - name: Get Flutter dependencies
         run: |
           cd "$PROJECT_DIR"
           flutter pub get
 
-      - name: Build Android 32-bit
+      - name: Build 32-bit and 64-bit APKs
         run: |
           cd "$PROJECT_DIR"
-          flutter build apk --release \
-            --target-platform android-arm \
-            --android-skip-build-dependency-validation
+          flutter build apk --release --split-per-abi
 
-          mkdir -p "$GITHUB_WORKSPACE/apk-output"
-
-          cp build/app/outputs/flutter-apk/app-release.apk \
-            "$GITHUB_WORKSPACE/apk-output/CakeManager-32bit.apk"
-
-      - name: Build Android 64-bit
+      - name: Check APK outputs
         run: |
           cd "$PROJECT_DIR"
-          flutter build apk --release \
-            --target-platform android-arm64 \
-            --android-skip-build-dependency-validation
+          ls -lah build/app/outputs/flutter-apk/
 
-          cp build/app/outputs/flutter-apk/app-release.apk \
-            "$GITHUB_WORKSPACE/apk-output/CakeManager-64bit.apk"
+          test -f build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+          test -f build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 
-      - name: Upload APK files
+      - name: Prepare APK files
+        run: |
+          mkdir -p apk-output
+
+          cp "$PROJECT_DIR/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk" \
+            apk-output/CakeManager-32bit.apk
+
+          cp "$PROJECT_DIR/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk" \
+            apk-output/CakeManager-64bit.apk
+
+      - name: Upload Android APKs
         uses: actions/upload-artifact@v4
         with:
           name: CakeManager-Android-APK
           path: apk-output/*.apk
           if-no-files-found: error
+          retention-days: 30
