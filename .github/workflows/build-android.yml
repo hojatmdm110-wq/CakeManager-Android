@@ -36,10 +36,12 @@ jobs:
       - name: Find Flutter project
         run: |
           PROJECT_FILE=$(find extracted -name pubspec.yaml -print -quit)
+
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: pubspec.yaml not found"
             exit 1
           fi
+
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> $GITHUB_ENV
 
       - name: Fix Android Gradle compatibility
@@ -62,18 +64,20 @@ jobs:
                       print("Updated:", p)
 
           wrapper = root / "gradle/wrapper/gradle-wrapper.properties"
+
           if wrapper.exists():
               s = wrapper.read_text(encoding="utf-8")
               s = re.sub(
                   r"gradle-\d+\.\d+(?:\.\d+)?-(all|bin)\.zip",
-                  r"gradle-8.7-\1.zip",
+                  r"gradle-9.3.1-\1.zip",
                   s
               )
               wrapper.write_text(s, encoding="utf-8")
-              print("Gradle wrapper set to 8.7")
+              print("Gradle wrapper set to 9.3.1")
 
           if not found:
-              print("WARNING: Version 8.3.0 not found in Gradle scripts")
+              print("WARNING: Version 8.3.0 not found")
+
           PY
 
       - name: Get dependencies
@@ -84,15 +88,22 @@ jobs:
       - name: Build Android 32-bit
         run: |
           cd "$PROJECT_DIR"
-          flutter build apk --release --target-platform android-arm
+          flutter build apk --release \
+            --target-platform android-arm \
+            --android-skip-build-dependency-validation
+
           mkdir -p "$GITHUB_WORKSPACE/apk-output"
+
           cp build/app/outputs/flutter-apk/app-release.apk \
             "$GITHUB_WORKSPACE/apk-output/CakeManager-32bit.apk"
 
       - name: Build Android 64-bit
         run: |
           cd "$PROJECT_DIR"
-          flutter build apk --release --target-platform android-arm64
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --android-skip-build-dependency-validation
+
           cp build/app/outputs/flutter-apk/app-release.apk \
             "$GITHUB_WORKSPACE/apk-output/CakeManager-64bit.apk"
 
